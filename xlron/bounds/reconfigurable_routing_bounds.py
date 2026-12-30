@@ -78,6 +78,20 @@ def generate_request_list(
     return requests
 
 
+def serve_from_list(rng, env_state, requests, params):
+    """env_state, a reset LogWrapper state, with the first of the requests waiting.
+
+    The reset has generated a request of its own, number 0, and the next one generated would be
+    the list's second: then every step would serve a request later than the one that sort_indices
+    names, and a defragmentation would leave out the request it is for.
+    """
+    inner = env_state.env_state
+    inner = inner.replace(
+        list_of_requests=requests, total_requests=jnp.full_like(inner.total_requests, -1)
+    )
+    return env_state.replace(env_state=generate_request_rsa(rng, inner, params))
+
+
 @jax.jit
 def sort_requests(requests: jnp.ndarray, params: EnvParams) -> jnp.ndarray:
     # Sort by required_slots x number of hops for shortest path
@@ -593,9 +607,7 @@ def main(argv):
                 setup_key, FLAGS.TOTAL_TIMESTEPS, env_state, env_params
             )
             # Set the requests arrays for each state (using deterministic params)
-            inner_state = env_state.env_state.replace(list_of_requests=request_array)
-            inner_state = generate_request_rsa(setup_key, inner_state, env_params_det)
-            env_state = env_state.replace(env_state=inner_state)
+            env_state = serve_from_list(setup_key, env_state, request_array, env_params_det)
             initial_state = copy.deepcopy(env_state)
 
             sorted_requests, sort_indices = sort_requests(request_array, env_params_det)

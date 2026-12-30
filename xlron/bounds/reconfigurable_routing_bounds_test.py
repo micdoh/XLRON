@@ -6,7 +6,12 @@ import jax
 import jax.numpy as jnp
 from absl.testing import absltest
 
-from xlron.bounds.reconfigurable_routing_bounds import _get_select_action, get_eval_fn
+from xlron.bounds.reconfigurable_routing_bounds import (
+    _get_select_action,
+    get_eval_fn,
+    serve_from_list,
+    sort_requests,
+)
 from xlron.environments.make_env import make
 from xlron.heuristics.heuristics import ff_ksp, ksp_ff
 
@@ -114,6 +119,38 @@ class RunDefragTrimmedTest(absltest.TestCase):
         self.assertEqual(float(jnp.sum(lsa)), 3.0)
         departures = set(jnp.unique(lsda[lsa > 0]).tolist())
         self.assertEqual(departures, {11.0, 12.0})
+
+
+class ServeFromListTest(absltest.TestCase):
+    """Step i serves request i, the one that sort_indices[i] names."""
+
+    def test_the_first_request_comes_first(self):
+        _, params_det, _, env_state = _rsa_4node_setup()
+        served = serve_from_list(jax.random.PRNGKey(1), env_state, _REQUESTS, params_det).env_state
+        self.assertEqual(int(served.total_requests), 0)
+        self.assertEqual(served.request_array.tolist(), _REQUESTS[0, :3].tolist())
+
+    def test_a_request_that_never_fits_is_blocked_alone(self):
+        env, params_det, init_obs, env_state = _rsa_4node_setup()
+        # 5 slots per link. The third request takes 6: no defragmentation makes room for it, and
+        # the others, one on each link of the ring, always have room.
+        requests = jnp.array(
+            [
+                [0.0, 5.0, 1.0, 1.0, 50.0, 1.0],
+                [1.0, 5.0, 2.0, 1.0, 50.0, 2.0],
+                [0.0, 6.0, 1.0, 1.0, 50.0, 3.0],
+                [2.0, 5.0, 3.0, 1.0, 50.0, 4.0],
+            ]
+        )
+        key, n = jax.random.PRNGKey(1), len(requests)
+        config = types.SimpleNamespace(path_heuristic="ksp_ff", TOTAL_TIMESTEPS=n, load=n)
+        loop, _ = get_eval_fn(config, env, params_det, compile_defrag=True)
+        state = serve_from_list(key, env_state, requests, params_det)
+        room = jnp.zeros((2 * n, 6), requests.dtype)
+        defrag = state.replace(env_state=state.env_state.replace(list_of_requests=room))
+        ordered, indices = sort_requests(requests, params_det)
+        _, _, blocked, _, _ = loop(key, state, ordered, init_obs, requests, defrag, indices)
+        self.assertEqual(blocked.tolist(), [False, False, True, False])
 
 
 if __name__ == "__main__":
