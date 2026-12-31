@@ -5,6 +5,10 @@ on:
   pull_request:
 permissions:
   contents: read
+# A new push to a pull request replaces its running checks. Runs on main all finish.
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
+  cancel-in-progress: true
 jobs:
   public-release:
     if: github.event.repository.private == false
@@ -40,8 +44,10 @@ jobs:
   build:
     runs-on: ubuntu-latest
     strategy:
+      fail-fast: false
       matrix:
         python-version: ["3.12"]
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v4
       - name: Install uv
@@ -56,16 +62,19 @@ jobs:
         uses: actions/cache@v4
         with:
           path: .jax_cache
-          key: jax-cache-${{ runner.os }}-${{ hashFiles('uv.lock') }}-${{ github.run_id }}
+          key: jax-cache-v2-${{ runner.os }}-${{ hashFiles('uv.lock') }}-${{ matrix.shard }}-${{ github.run_id }}
           restore-keys: |
-            jax-cache-${{ runner.os }}-${{ hashFiles('uv.lock') }}-
+            jax-cache-v2-${{ runner.os }}-${{ hashFiles('uv.lock') }}-${{ matrix.shard }}-
       - name: Test with chex
         env:
-          # LRU-evict entries for programs that no longer exist.
-          JAX_COMPILATION_CACHE_MAX_SIZE: "1073741824"
+          XLRON_TEST_SHARD: ${{ matrix.shard }}/4
+          COVERAGE_CORE: sysmon  # Cheaper than a trace function; lines only.
         run: |
-          # Serial: the 2-core, 7 GB runner is slower with two JAX workers.
-          PYTHONPATH=. uv run pytest --cov xlron
+          # Bound the cache here, not with JAX_COMPILATION_CACHE_MAX_SIZE: with a limit, jax
+          # scans the whole cache on every write, which came to hours a run.
+          mkdir -p .jax_cache
+          find .jax_cache -type f -mtime +30 -delete
+          PYTHONPATH=. uv run --no-sync pytest -n auto --cov xlron
       - name: Upload coverage reports to Codecov
         uses: codecov/codecov-action@v5
         env:
