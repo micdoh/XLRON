@@ -14,7 +14,6 @@ import ctypes
 import gc
 import os
 import pathlib
-import zlib
 
 import pytest
 
@@ -58,13 +57,12 @@ def _bounded_executable_cache():
         ctypes.CDLL(None).malloc_trim(0)
 
 
-def _in_shard(nodeid, shard):
-    """Whether a test runs in shard "i/n". A test function's cases stay together, because
-    they often share a compiled program."""
+def _shard(items, shard):
+    """The tests of shard "i/n": every n-th one, which spreads a slow test's cases evenly."""
     index, count = map(int, shard.split("/"))
     if not 1 <= index <= count:
         raise pytest.UsageError(f"XLRON_TEST_SHARD={shard}: expected i/n with 1 <= i <= n")
-    return zlib.crc32(nodeid.split("[")[0].encode()) % count == index - 1
+    return items[index - 1 :: count]
 
 
 def pytest_collection_modifyitems(config, items):
@@ -75,5 +73,5 @@ def pytest_collection_modifyitems(config, items):
     """
     shard = os.environ.get("XLRON_TEST_SHARD")
     if shard:
-        items[:] = [item for item in items if _in_shard(item.nodeid, shard)]
+        items[:] = _shard(items, shard)
     items.sort(key=lambda item: item.get_closest_marker("slow") is None)
